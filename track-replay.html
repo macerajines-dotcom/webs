@@ -1,0 +1,85 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>OpenClaw 轨迹回放</title>
+  <style>
+    body { font-family: -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif; margin: 0; background:#f7f8fa; color:#111; }
+    .wrap { max-width: 960px; margin: 0 auto; padding: 14px; }
+    .card { background:#fff; border-radius:14px; box-shadow: 0 6px 24px rgba(0,0,0,.08); padding: 12px; }
+    h1 { font-size: 18px; margin: 0 0 10px; }
+    .meta { color:#666; font-size: 13px; margin-bottom: 8px; }
+    .toolbar { display:flex; gap:8px; margin-bottom:10px; }
+    button { border:0; border-radius:10px; padding:8px 12px; background:#1f6fff; color:#fff; font-weight:600; }
+    button.secondary { background:#e8eefc; color:#1f4bbf; }
+    canvas { width: 100%; height: auto; border-radius: 10px; background: #f4f7ff; border:1px solid #e6ebf5; }
+  </style>
+</head>
+<body>
+<div class="wrap"><div class="card">
+  <h1>OpenClaw 轨迹回放</h1>
+  <div class="meta" id="meta">加载中...</div>
+  <div class="toolbar">
+    <button id="play">播放</button>
+    <button id="pause" class="secondary">暂停</button>
+    <button id="reset" class="secondary">重置</button>
+  </div>
+  <canvas id="cv" width="1024" height="640"></canvas>
+</div></div>
+<script>
+const qs = new URLSearchParams(location.search);
+const dataUrl = qs.get('data');
+const amapKey = qs.get('key') || '';
+if (!dataUrl) document.getElementById('meta').textContent = '缺少 data 参数';
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+let trail = []; let idx = 0; let timer = null; let bgReady = false; const bg = new Image();
+function mercatorXY(lon, lat, worldSize){
+  const cLat=Math.max(-85.05112878,Math.min(85.05112878,lat));
+  const x=((lon+180)/360)*worldSize;
+  const rad=cLat*Math.PI/180;
+  const y=(0.5-Math.log((1+Math.sin(rad))/(1-Math.sin(rad)))/(4*Math.PI))*worldSize;
+  return {x,y};
+}
+function buildStaticUrl(points){
+  if(!amapKey || !points.length) return '';
+  const lats=points.map(p=>p.lat), lons=points.map(p=>p.lon);
+  const minLat=Math.min(...lats), maxLat=Math.max(...lats);
+  const minLon=Math.min(...lons), maxLon=Math.max(...lons);
+  const centerLat=(minLat+maxLat)/2, centerLon=(minLon+maxLon)/2;
+  const zoom=15, scale=2, world=256*Math.pow(2,zoom)*scale;
+  const c=mercatorXY(centerLon,centerLat,world);
+  trail = points.map(p=>{const w=mercatorXY(p.lon,p.lat,world); return {x:(w.x-c.x)+cv.width/2,y:(w.y-c.y)+cv.height/2,ts:p.ts};});
+  const u=new URL('https://restapi.amap.com/v3/staticmap');
+  u.searchParams.set('key',amapKey);
+  u.searchParams.set('location',`${centerLon.toFixed(6)},${centerLat.toFixed(6)}`);
+  u.searchParams.set('zoom',String(zoom));
+  u.searchParams.set('size',`${cv.width}*${cv.height}`);
+  u.searchParams.set('scale','2');
+  return u.toString();
+}
+function draw(k){
+  ctx.clearRect(0,0,cv.width,cv.height);
+  if(bgReady) ctx.drawImage(bg,0,0,cv.width,cv.height); else {ctx.fillStyle='#f4f7ff';ctx.fillRect(0,0,cv.width,cv.height);}
+  if(trail.length<2) return;
+  const n=Math.max(1,Math.min(k,trail.length-1));
+  ctx.lineWidth=5; ctx.strokeStyle='rgba(47,100,255,.9)'; ctx.beginPath(); ctx.moveTo(trail[0].x,trail[0].y);
+  for(let i=1;i<=n;i++) ctx.lineTo(trail[i].x,trail[i].y);
+  ctx.stroke();
+  const p=trail[n]; ctx.fillStyle='#e53935'; ctx.beginPath(); ctx.arc(p.x,p.y,6,0,Math.PI*2); ctx.fill();
+}
+function play(){ if(timer) return; timer=setInterval(()=>{idx++; if(idx>=trail.length){clearInterval(timer);timer=null;idx=trail.length-1;} draw(idx);},220);} 
+function pause(){ if(timer){clearInterval(timer);timer=null;}}
+function reset(){ pause(); idx=0; draw(idx);} 
+document.getElementById('play').onclick=play; document.getElementById('pause').onclick=pause; document.getElementById('reset').onclick=reset;
+(async ()=>{
+  if(!dataUrl) return;
+  const r=await fetch(dataUrl,{cache:'no-store'}); const j=await r.json();
+  const points=(j.points||[]).map(p=>({ts:Number(p.ts),lat:Number(p.lat),lon:Number(p.lon)}));
+  document.getElementById('meta').textContent=`日期：${j.day||''}，点位：${points.length}`;
+  const bgUrl=buildStaticUrl(points);
+  if(bgUrl){bg.onload=()=>{bgReady=true;draw(0)}; bg.src=bgUrl;} else draw(0);
+})();
+</script>
+</body></html>
